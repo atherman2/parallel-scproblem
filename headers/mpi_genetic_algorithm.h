@@ -2,6 +2,7 @@
 #define MPI_GENETIC_ALGORITHM_H
 
 #include "data_structure.h"
+#include <mpi.h>
 
 /*
  * MPI version of the genetic algorithm. Must be called by every rank of MPI_COMM_WORLD
@@ -14,4 +15,6 @@
  */
 void mpi_genetic_algorithm(SCPSolution* best, SCPInstance* instance, unsigned int base_seed, double* convergence_history);
 
+/* Rank 0 sends buf to every other rank; built with MPI_Send/MPI_Recv only. Call on every rank. */
+void bcast_from_manager(void* buf, int count, MPI_Datatype type);
 #endif

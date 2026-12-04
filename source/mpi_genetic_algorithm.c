@@ -16,8 +16,10 @@
 #define TAG_REPLACE 3000
 #define TAG_ELITE   4000
 #define TAG_BEST    5000
+#define TAG_BCAST   6000
+#define TAG_TOURNEY 7000
 
-/* Same memory layout as MPI_DOUBLE_INT, used for (cost, logical id) pairs */
+/* (cost, logical id) pair; travels as two MPI_DOUBLE values */
 typedef struct {
     double cost;
     int id;
@@ -55,17 +57,32 @@ static int reproducer_of(int pa, int pb) {
     return ((pa + pb) % 2 == 0) ? lo : hi;
 }
 
-/* Only the column list travels; the receiver rebuilds cost and coverage */
+/* Broadcast from the manager built only with MPI_Send/MPI_Recv (the functions allowed in the course) */
+void bcast_from_manager(void* buf, int count, MPI_Datatype type) {
+    int my_rank, n_ranks;
+    MPI_Status st;
+    MPI_Comm_rank(MPI_COMM_WORLD, &my_rank);
+    MPI_Comm_size(MPI_COMM_WORLD, &n_ranks);
+    if (my_rank == 0)
+        for (int r = 1; r < n_ranks; r++)
+            MPI_Send(buf, count, type, r, TAG_BCAST, MPI_COMM_WORLD);
+    else
+        MPI_Recv(buf, count, type, 0, TAG_BCAST, MPI_COMM_WORLD, &st);
+}
+
+/* Only the column list travels (size first, then the columns); the receiver rebuilds cost and coverage */
 static void send_solution(const SCPSolution* sol, int dest, int tag) {
-    MPI_Send(sol->columns_used, (int)sol->num_columns_used, MPI_UNSIGNED, dest, tag, MPI_COMM_WORLD);
+    int count = (int)sol->num_columns_used;
+    MPI_Send(&count, 1, MPI_INT, dest, tag, MPI_COMM_WORLD);
+    MPI_Send(sol->columns_used, count, MPI_UNSIGNED, dest, tag, MPI_COMM_WORLD);
 }
 
 /* 'buffer' must hold instance->num_columns values */
 static void recv_solution(SCPSolution* sol, uint* buffer, int src, int tag, SCPInstance* instance) {
-    MPI_Status status;
+    MPI_Status st;
     int count;
-    MPI_Recv(buffer, (int)instance->num_columns, MPI_UNSIGNED, src, tag, MPI_COMM_WORLD, &status);
-    MPI_Get_count(&status, MPI_UNSIGNED, &count);
+    MPI_Recv(&count, 1, MPI_INT, src, tag, MPI_COMM_WORLD, &st);
+    MPI_Recv(buffer, count, MPI_UNSIGNED, src, tag, MPI_COMM_WORLD, &st);
     scp_solution_reset(sol, instance);
     for (int i = 0; i < count; i++)
         scp_solution_add_column(sol, (int)buffer[i], instance);
@@ -92,10 +109,10 @@ static int compare_cost_id(const void* a, const void* b) {
 }
 
 /*
- * Select Parents: for each tournament the manager broadcasts [continue, ids...], every rank
- * reports the cheapest participant it owns and a MINLOC reduction gives the winner to the
- * manager, who accepts it unless it was already chosen. continue = 0 ends the loop on all ranks.
- * Only rank 0 ends up with the parents.
+ * Select Parents: for each tournament the manager broadcasts [continue, ids...], each rank that
+ * owns participants sends its cheapest (cost, id) to the manager, who keeps the cheapest overall
+ * (lowest id on ties) and accepts it unless it was already chosen. continue = 0 ends the loop on
+ * all ranks. Only rank 0 ends up with the parents.
  */
 static void select_parents_mpi(int* parents, int num_parents, const SCPSolution* pop, int offset, unsigned int* seed) {
     int msg[1 + TOURNAMENT_SIZE];
@@ -110,20 +127,42 @@ static void select_parents_mpi(int* parents, int num_parents, const SCPSolution*
                 free(ids);
             }
         }
-        MPI_Bcast(msg, 1 + TOURNAMENT_SIZE, MPI_INT, 0, MPI_COMM_WORLD);
+        bcast_from_manager(msg, 1 + TOURNAMENT_SIZE, MPI_INT);
         if (!msg[0]) break;
 
-        CostId mine = { INFINITY, POPULATION_SIZE }, winner;
+        // mine = {cost, id} of the cheapest participant this rank owns (id = POPULATION_SIZE: owns none)
+        double mine[2] = { INFINITY, POPULATION_SIZE };
         for (int t = 1; t <= TOURNAMENT_SIZE; t++) {
             int id = msg[t];
-            if (owner_of(id) == rank && pop[id - offset].cost < mine.cost) {
-                mine.cost = pop[id - offset].cost;
-                mine.id = id;
+            double c = (owner_of(id) == rank) ? pop[id - offset].cost : INFINITY;
+            if (c < mine[0] || (c == mine[0] && id < mine[1])) {
+                mine[0] = c;
+                mine[1] = id;
             }
         }
-        MPI_Reduce(&mine, &winner, 1, MPI_DOUBLE_INT, MPI_MINLOC, 0, MPI_COMM_WORLD);
+
+        if (rank != 0) {
+            if (mine[1] < POPULATION_SIZE)
+                MPI_Send(mine, 2, MPI_DOUBLE, 0, TAG_TOURNEY, MPI_COMM_WORLD);
+        } else {
+            // One message from each other rank that owns participants
+            for (int t = 1; t <= TOURNAMENT_SIZE; t++) {
+                int owner = owner_of(msg[t]), seen = (owner == 0);
+                for (int u = 1; u < t; u++)
+                    if (owner_of(msg[u]) == owner) seen = 1;
+                if (seen) continue;
+                double other[2];
+                MPI_Status st;
+                MPI_Recv(other, 2, MPI_DOUBLE, owner, TAG_TOURNEY, MPI_COMM_WORLD, &st);
+                if (other[0] < mine[0] || (other[0] == mine[0] && other[1] < mine[1])) {
+                    mine[0] = other[0];
+                    mine[1] = other[1];
+                }
+            }
+        }
 
         if (rank == 0) {
+            CostId winner = { mine[0], (int)mine[1] };
             int already_selected = 0;
             for (int i = 0; i < count; i++)
                 if (parents[i] == winner.id) already_selected = 1;
@@ -147,21 +186,33 @@ static int elite_tree(CostId* list, int k, const SCPSolution* pop, int n_local, 
     qsort(list, len, sizeof(CostId), compare_cost_id);
     if (len > k) len = k;
 
+    // A list travels as its length, then [cost0, id0, cost1, id1, ...] as doubles
+    double* packed = malloc((2 * k + 1) * sizeof(double));
     for (int step = 1; step < size; step *= 2) {
         if (rank % (2 * step) == step) {
-            MPI_Send(list, len, MPI_DOUBLE_INT, rank - step, TAG_ELITE, MPI_COMM_WORLD);
+            for (int i = 0; i < len; i++) {
+                packed[2 * i] = list[i].cost;
+                packed[2 * i + 1] = list[i].id;
+            }
+            MPI_Send(&len, 1, MPI_INT, rank - step, TAG_ELITE, MPI_COMM_WORLD);
+            MPI_Send(packed, 2 * len, MPI_DOUBLE, rank - step, TAG_ELITE, MPI_COMM_WORLD);
             break;   // this rank is no longer active
         }
         if (rank % (2 * step) == 0 && rank + step < size) {
-            MPI_Status status;
+            MPI_Status st;
             int received;
-            MPI_Recv(list + len, k, MPI_DOUBLE_INT, rank + step, TAG_ELITE, MPI_COMM_WORLD, &status);
-            MPI_Get_count(&status, MPI_DOUBLE_INT, &received);
+            MPI_Recv(&received, 1, MPI_INT, rank + step, TAG_ELITE, MPI_COMM_WORLD, &st);
+            MPI_Recv(packed, 2 * received, MPI_DOUBLE, rank + step, TAG_ELITE, MPI_COMM_WORLD, &st);
+            for (int i = 0; i < received; i++) {
+                list[len + i].cost = packed[2 * i];
+                list[len + i].id = (int)packed[2 * i + 1];
+            }
             len += received;
             qsort(list, len, sizeof(CostId), compare_cost_id);
             if (len > k) len = k;
         }
     }
+    free(packed);
     return len;
 }
 
@@ -180,7 +231,7 @@ void mpi_genetic_algorithm(SCPSolution* best, SCPInstance* instance, unsigned in
 
     SCPSolution* pop = malloc(n_local * sizeof(SCPSolution));
     SCPSolution* children = malloc(PARENT_PAIRS_COUNT * sizeof(SCPSolution));
-    SCPSolution received_parent;
+    SCPSolution* received = malloc(PARENT_PAIRS_COUNT * sizeof(SCPSolution));   // remote parent of each pair
     uint* col_buffer = malloc(instance->num_columns * sizeof(uint));
     CostId* elite = malloc((n_local + 2 * elite_size) * sizeof(CostId));
     bool_uchar* is_elite = malloc(POPULATION_SIZE * sizeof(bool_uchar));
@@ -189,12 +240,12 @@ void mpi_genetic_algorithm(SCPSolution* best, SCPInstance* instance, unsigned in
     int* parents = plan;
     int* mutate = plan + 2 * PARENT_PAIRS_COUNT;
     int slots[PARENT_PAIRS_COUNT];
-    MPI_Request requests[2 * PARENT_PAIRS_COUNT];
     int history_size = 0;
 
-    for (int i = 0; i < PARENT_PAIRS_COUNT; i++)
+    for (int i = 0; i < PARENT_PAIRS_COUNT; i++) {
         scp_solution_empty(&children[i], instance);
-    scp_solution_empty(&received_parent, instance);
+        scp_solution_empty(&received[i], instance);
+    }
     scp_solution_empty(best, instance);
 
     // Population generation and local search, each rank on its own slice
@@ -202,17 +253,32 @@ void mpi_genetic_algorithm(SCPSolution* best, SCPInstance* instance, unsigned in
     for (int i = 0; i < n_local; i++)
         improve(&pop[i], instance);
 
-    // Initial best: MINLOC over (cost, id), then its owner sends it to the manager
+    // Initial best: every rank sends its best (cost, id) to the manager, who picks the cheapest,
+    // tells everyone its id, and its owner sends the complete solution
     int local_best = best_of_population(pop, n_local);
-    CostId mine = { pop[local_best].cost, offset + local_best }, winner;
-    MPI_Allreduce(&mine, &winner, 1, MPI_DOUBLE_INT, MPI_MINLOC, MPI_COMM_WORLD);
-    int best_owner = owner_of(winner.id);
+    double mine[2] = { pop[local_best].cost, offset + local_best };
+    if (rank != 0) {
+        MPI_Send(mine, 2, MPI_DOUBLE, 0, TAG_BEST, MPI_COMM_WORLD);
+    } else {
+        for (int r = 1; r < size; r++) {
+            double other[2];
+            MPI_Status st;
+            MPI_Recv(other, 2, MPI_DOUBLE, r, TAG_BEST, MPI_COMM_WORLD, &st);
+            if (other[0] < mine[0]) {
+                mine[0] = other[0];
+                mine[1] = other[1];
+            }
+        }
+    }
+    int best_id = (int)mine[1];
+    bcast_from_manager(&best_id, 1, MPI_INT);
+    int best_owner = owner_of(best_id);
     if (rank == 0 && best_owner == 0)
-        scp_solution_copy(best, &pop[winner.id], instance);
+        scp_solution_copy(best, &pop[best_id], instance);
     else if (rank == 0)
         recv_solution(best, col_buffer, best_owner, TAG_BEST, instance);
     else if (rank == best_owner)
-        send_solution(&pop[winner.id - offset], 0, TAG_BEST);
+        send_solution(&pop[best_id - offset], 0, TAG_BEST);
 
     if (rank == 0 && convergence_history)
         convergence_history[history_size++] = best->cost;
@@ -228,29 +294,29 @@ void mpi_genetic_algorithm(SCPSolution* best, SCPInstance* instance, unsigned in
                 mutate[chosen[i]] = 1;
             free(chosen);
         }
-        MPI_Bcast(plan, 3 * PARENT_PAIRS_COUNT, MPI_INT, 0, MPI_COMM_WORLD);
+        bcast_from_manager(plan, 3 * PARENT_PAIRS_COUNT, MPI_INT);
 
-        // Make Children: every send is posted before any receive, so ranks swapping parents cannot deadlock
-        int num_requests = 0;
+        // Make Children, step 1: parent exchange with blocking messages. Every rank walks the pairs
+        // in the same order and each step involves one sender and one receiver, so it cannot deadlock.
+        // (The reproducer owns at least one parent, so at most one parent per pair is remote.)
         for (int i = 0; i < PARENT_PAIRS_COUNT; i++) {
             int r = reproducer_of(parents[2 * i], parents[2 * i + 1]);
             for (int j = 0; j < 2; j++) {
-                int id = parents[2 * i + j];
-                if (owner_of(id) == rank && r != rank)
-                    MPI_Isend(pop[id - offset].columns_used, (int)pop[id - offset].num_columns_used, MPI_UNSIGNED,
-                              r, TAG_PARENT + i, MPI_COMM_WORLD, &requests[num_requests++]);
+                int id = parents[2 * i + j], owner = owner_of(id);
+                if (owner == r) continue;
+                if (rank == owner)
+                    send_solution(&pop[id - offset], r, TAG_PARENT + i);
+                else if (rank == r)
+                    recv_solution(&received[i], col_buffer, owner, TAG_PARENT + i, instance);
             }
         }
+        // Step 2: only after all exchanges, so no rank waits on another's crossover
         for (int i = 0; i < PARENT_PAIRS_COUNT; i++) {
             int pa = parents[2 * i], pb = parents[2 * i + 1];
             if (reproducer_of(pa, pb) != rank) continue;
 
-            const SCPSolution* a = (owner_of(pa) == rank) ? &pop[pa - offset] : &received_parent;
-            const SCPSolution* b = (owner_of(pb) == rank) ? &pop[pb - offset] : &received_parent;
-            if (a == &received_parent)
-                recv_solution(&received_parent, col_buffer, owner_of(pa), TAG_PARENT + i, instance);
-            if (b == &received_parent)
-                recv_solution(&received_parent, col_buffer, owner_of(pb), TAG_PARENT + i, instance);
+            const SCPSolution* a = (owner_of(pa) == rank) ? &pop[pa - offset] : &received[i];
+            const SCPSolution* b = (owner_of(pb) == rank) ? &pop[pb - offset] : &received[i];
 
             // Mutate Children and local search on the new generation, by the same rank
             crossover(&children[i], a, b, instance);
@@ -261,7 +327,6 @@ void mpi_genetic_algorithm(SCPSolution* best, SCPInstance* instance, unsigned in
             if (rank != 0)
                 send_solution(&children[i], 0, TAG_CHILD + i);
         }
-        MPI_Waitall(num_requests, requests, MPI_STATUSES_IGNORE);
 
         // The manager gathers the complete children
         if (rank == 0) {
@@ -285,7 +350,7 @@ void mpi_genetic_algorithm(SCPSolution* best, SCPInstance* instance, unsigned in
             for (; next < PARENT_PAIRS_COUNT; next++)
                 slots[next] = -1;
         }
-        MPI_Bcast(slots, PARENT_PAIRS_COUNT, MPI_INT, 0, MPI_COMM_WORLD);
+        bcast_from_manager(slots, PARENT_PAIRS_COUNT, MPI_INT);
 
         for (int j = 0; j < PARENT_PAIRS_COUNT; j++) {
             if (slots[j] < 0) continue;
@@ -304,11 +369,13 @@ void mpi_genetic_algorithm(SCPSolution* best, SCPInstance* instance, unsigned in
 
     for (int i = 0; i < n_local; i++)
         scp_solution_free(&pop[i]);
-    for (int i = 0; i < PARENT_PAIRS_COUNT; i++)
+    for (int i = 0; i < PARENT_PAIRS_COUNT; i++) {
         scp_solution_free(&children[i]);
-    scp_solution_free(&received_parent);
+        scp_solution_free(&received[i]);
+    }
     free(pop);
     free(children);
+    free(received);
     free(col_buffer);
     free(elite);
     free(is_elite);
