@@ -18,6 +18,7 @@
 #include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <math.h>
 
 
 
@@ -29,8 +30,8 @@ static void verify_against_sequential(const SCPSolution* parallel_solution, SCPI
 
 	genetic_algorithm(&sequential_solution, instance, &sequential_seed, NULL);
 
-	// Same cost?
-	int same_cost = (sequential_solution.cost == parallel_solution->cost);
+	// tolerance because decimal costs can differ in the last digits when summed in another order
+	int same_cost = (fabs(sequential_solution.cost - parallel_solution->cost) < 1e-6);
 	// Same set of columns? (the order inside the solution does not matter)
 	int same_columns = (sequential_solution.num_columns_used == parallel_solution->num_columns_used);
 	for (uint i = 0; same_columns && i < sequential_solution.num_columns_used; i++)
