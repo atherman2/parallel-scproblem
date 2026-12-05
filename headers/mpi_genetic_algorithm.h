@@ -1,3 +1,13 @@
+/**
+ * Algoritmo Genético Paralelo com MPI para o Problema de Cobertura de Conjuntos
+ * Programação Paralela (12041-2026-T1) – Trabalho 2
+ * Professor: Dr. Ronaldo Augusto de Lara Gonçalves
+ * 
+ * Alexandre Tonet Herman - RA 134248
+ * Thiago Henrique Calvi - RA 134955
+ * Yara Furuzawa Scramin - RA 130296
+ */
+
 #ifndef MPI_GENETIC_ALGORITHM_H
 #define MPI_GENETIC_ALGORITHM_H
 

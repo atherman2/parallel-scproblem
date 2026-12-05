@@ -1,3 +1,13 @@
+/**
+ * Algoritmo Genético Paralelo com MPI para o Problema de Cobertura de Conjuntos
+ * Programação Paralela (12041-2026-T1) – Trabalho 2
+ * Professor: Dr. Ronaldo Augusto de Lara Gonçalves
+ * 
+ * Alexandre Tonet Herman - RA 134248
+ * Thiago Henrique Calvi - RA 134955
+ * Yara Furuzawa Scramin - RA 130296
+ */
+
 #include "constants.h"
 #include "data_structure.h"
 #include "random_generator.h"
@@ -11,11 +21,7 @@
 
 
 
-/*
- * Correctness test: runs the unchanged sequential algorithm with the same instance and seed
- * and compares its final solution with the one found by the MPI version.
- * Called only by rank 0, and only when the user passes --verify.
- */
+// runs the sequential version with the same seed and compares the answers
 static void verify_against_sequential(const SCPSolution* parallel_solution, SCPInstance* instance,
                                       unsigned int base_seed) {
 	SCPSolution sequential_solution;          // solution found by the sequential version
@@ -40,10 +46,11 @@ static void verify_against_sequential(const SCPSolution* parallel_solution, SCPI
 
 
 
+// reads the instance, runs the parallel algorithm and prints the result
 /* Usage: mpirun -np <p> mpi_scproblem [instance_file] [base_seed] [--verify] */
 int main(int argc, char* argv[]) {
 	MPI_Init(&argc, &argv);
-	int rank, size;
+	int rank, size;   // this process and number of processes
 	MPI_Comm_rank(MPI_COMM_WORLD, &rank);
 	MPI_Comm_size(MPI_COMM_WORLD, &size);
 
@@ -63,16 +70,16 @@ int main(int argc, char* argv[]) {
 	}
 
 	// Every rank reads the instance itself (single machine or shared file system)
-	char* file_path = (argc > 1) ? argv[1] : "tests/Wren_03.dat";
-	SCPInstance instance;
+	char* file_path = (argc > 1) ? argv[1] : "tests/Wren_03.dat";   // instance file
+	SCPInstance instance;   // problem data
 	// The manager collects whether each rank read the file and tells everyone if all did
-	int ok = read_scp_instance(&instance, file_path), all_ok = ok;
+	int ok = read_scp_instance(&instance, file_path), all_ok = ok;   // file read here / in every process
 	if (rank != 0) {
 		MPI_Send(&ok, 1, MPI_INT, 0, 0, MPI_COMM_WORLD);
 	} else {
-		MPI_Status st;
+		MPI_Status st;   // receive status
 		for (int r = 1; r < size; r++) {
-			int other;
+			int other;   // ok flag from another process
 			MPI_Recv(&other, 1, MPI_INT, r, 0, MPI_COMM_WORLD, &st);
 			all_ok = all_ok && other;
 		}
@@ -84,19 +91,19 @@ int main(int argc, char* argv[]) {
 		return 1;
 	}
 
-	unsigned int base_seed = 0;
+	unsigned int base_seed = 0;   // same seed for every process
 	if (rank == 0)
 		base_seed = (argc > 2) ? (unsigned int)strtoul(argv[2], NULL, 10) : random_seed_from_time();
 	bcast_from_manager(&base_seed, 1, MPI_UNSIGNED);
 
-	double* history = (rank == 0) ? malloc(sizeof(double) * (MAX_GENERATION + 1)) : NULL;
-	SCPSolution best_sol;
+	double* history = (rank == 0) ? malloc(sizeof(double) * (MAX_GENERATION + 1)) : NULL;   // best cost per generation
+	SCPSolution best_sol;   // final solution
 
 	MPI_Barrier(MPI_COMM_WORLD);
-	double start = wall_time_seconds();
+	double start = wall_time_seconds();   // start time
 	mpi_genetic_algorithm(&best_sol, &instance, base_seed, history);
 	MPI_Barrier(MPI_COMM_WORLD);
-	double elapsed_seconds = wall_time_seconds() - start;
+	double elapsed_seconds = wall_time_seconds() - start;   // execution time
 
 	if (rank == 0) {
 		printf("MPI genetic algorithm (%d processes, seed %u) finished in %f seconds\nSolution found cost: %f\nColumns used: ",
