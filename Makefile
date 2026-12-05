@@ -28,7 +28,7 @@ GA = source/genetic_algorithm.c
 PGA = source/parallel_genetic_algorithm.c
 PLS = source/parallel_local_search.c
 SRC = $(DS) $(RG) $(LS) $(MUT) $(POP) $(SEL) $(CX) $(GA) $(PGA) $(PLS)
-MPI_SRC = $(DS) $(RG) $(LS) $(MUT) $(POP) $(SEL) $(CX) source/mpi_genetic_algorithm.c
+MPI_SRC = $(DS) $(RG) $(LS) $(MUT) $(POP) $(SEL) $(CX) source/mpi_genetic_algorithm.c $(GA)
 HDR = $(wildcard headers/*.h)
 np ?= 4
 

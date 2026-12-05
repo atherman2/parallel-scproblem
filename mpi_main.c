@@ -3,16 +3,56 @@
 #include "random_generator.h"
 #include "mpi_genetic_algorithm.h"
 #include "util.h"
+#include "genetic_algorithm.h"
+#include <string.h>
 #include <mpi.h>
 #include <stdio.h>
 #include <stdlib.h>
 
-/* Usage: mpirun -np <p> mpi_scproblem [instance_file] [base_seed] */
+
+
+/*
+ * Correctness test: runs the unchanged sequential algorithm with the same instance and seed
+ * and compares its final solution with the one found by the MPI version.
+ * Called only by rank 0, and only when the user passes --verify.
+ */
+static void verify_against_sequential(const SCPSolution* parallel_solution, SCPInstance* instance,
+                                      unsigned int base_seed) {
+	SCPSolution sequential_solution;          // solution found by the sequential version
+	unsigned int sequential_seed = base_seed; // copy, because the algorithm changes the seed
+
+	genetic_algorithm(&sequential_solution, instance, &sequential_seed, NULL);
+
+	// Same cost?
+	int same_cost = (sequential_solution.cost == parallel_solution->cost);
+	// Same set of columns? (the order inside the solution does not matter)
+	int same_columns = (sequential_solution.num_columns_used == parallel_solution->num_columns_used);
+	for (uint i = 0; same_columns && i < sequential_solution.num_columns_used; i++)
+		same_columns = parallel_solution->column_used[sequential_solution.columns_used[i]];
+
+	printf("\n--- Verification: sequential x parallel ---\n");
+	printf("Sequential cost: %f | Parallel cost: %f\n", sequential_solution.cost, parallel_solution->cost);
+	printf("Columns: %s\n", same_columns ? "EQUAL" : "DIFFERENT");
+	printf("Result: %s\n", (same_cost && same_columns) ? "EQUAL" : "DIFFERENT");
+
+	scp_solution_free(&sequential_solution);
+}
+
+
+
+/* Usage: mpirun -np <p> mpi_scproblem [instance_file] [base_seed] [--verify] */
 int main(int argc, char* argv[]) {
 	MPI_Init(&argc, &argv);
 	int rank, size;
 	MPI_Comm_rank(MPI_COMM_WORLD, &rank);
 	MPI_Comm_size(MPI_COMM_WORLD, &size);
+
+	// The user asks for the test by writing (--verify as the last argument)
+	int verify = 0;	// 1 = compare with the sequential version at the end
+	if (argc > 1 && strcmp(argv[argc - 1], "--verify") == 0) {
+		verify = 1;
+		argc--;	// the rest of the program does not see the flag
+	}
 
 	// Every rank must own at least one solution of the population (every rank sees size, so all stop)
 	if (size > POPULATION_SIZE) {
@@ -66,6 +106,9 @@ int main(int argc, char* argv[]) {
 			printf("MPI solution is valid and was sequentially verified\n");
 		else
 			printf("MPI solution is not valid by the sequential verification\n");
+		
+		if (verify)
+			verify_against_sequential(&best_sol, &instance, base_seed);
 	}
 
 	free(history);
