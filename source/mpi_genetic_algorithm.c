@@ -134,7 +134,8 @@ static void select_parents_mpi(int* parents, int num_parents, const SCPSolution*
         double mine[2] = { INFINITY, POPULATION_SIZE };
         for (int t = 1; t <= TOURNAMENT_SIZE; t++) {
             int id = msg[t];
-            double c = (owner_of(id) == rank) ? pop[id - offset].cost : INFINITY;
+            if (owner_of(id) != rank) continue;   // only participants owned by this rank compete
+            double c = pop[id - offset].cost;
             if (c < mine[0] || (c == mine[0] && id < mine[1])) {
                 mine[0] = c;
                 mine[1] = id;
