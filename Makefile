@@ -82,12 +82,12 @@ run_mpi: $(MPI_EXE)
 
 .PHONY: test
 test: | build
-	$(CC) $(CFLAGS) $(LS_FLAGS) testing.c $(SRC) -o $(EXE_TEST)
+	$(CC) $(CFLAGS) $(LS_FLAGS) source/testing.c $(SRC) -o $(EXE_TEST)
 	$(call fix_path,$(EXE_TEST))
 
 .PHONY: convergence
 convergence: | build
-	$(CC) $(CFLAGS) $(LS_FLAGS) convergence.c $(SRC) -o $(EXE_CONV)
+	$(CC) $(CFLAGS) $(LS_FLAGS) source/convergence.c $(SRC) -o $(EXE_CONV)
 	$(call fix_path,$(EXE_CONV))
 
 .PHONY: all seq para run run_seq mpi run_mpi clean
