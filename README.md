@@ -21,7 +21,7 @@ File/Path | Description
 --- | ---
 `source/` | `.c` source files
 `headers/` | `.h` files
-`Testing/` | test/input files
+`tests/` | test/input files
 `para_main.c` | parallel executable main file
 `seq_main.c` | sequential executable main file
 `mpi_main.c` | MPI executable main file

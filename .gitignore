@@ -1,7 +1,6 @@
 tests/
 build/
 results/
-Testing/
 
 # Prerequisites
 *.d

@@ -1,8 +1,8 @@
 # Layout: source/*.c, headers/*.h, entry points in the project root, binaries in build/
 # Usage:
-#   make seq / make run_seq file=Testing/Teste_01.dat
-#   make para / make run file=Testing/Teste_01.dat   (needs para_main.c)
-#   make mpi / make run_mpi file=Testing/Teste_01.dat np=4
+#   make seq / make run_seq file=tests/Teste_01.dat
+#   make para / make run file=tests/Teste_01.dat   (needs para_main.c)
+#   make mpi / make run_mpi file=tests/Teste_01.dat np=4
 #   make test [NO_LS=1]
 #   make convergence [NO_LS=1]
 #   make clean

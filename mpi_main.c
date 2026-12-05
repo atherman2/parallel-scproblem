@@ -71,7 +71,7 @@ int main(int argc, char* argv[]) {
 	}
 
 	// Every rank reads the instance itself (single machine or shared file system)
-	char* file_path = (argc > 1) ? argv[1] : "Testing/Wren_04.dat";   // instance file
+	char* file_path = (argc > 1) ? argv[1] : "tests/Wren_04.dat";   // instance file
 	SCPInstance instance;   // problem data
 	// The manager collects whether each rank read the file and tells everyone if all did
 	int read_ok = read_scp_instance(&instance, file_path), all_read_ok = read_ok;   // file read here / in every process
